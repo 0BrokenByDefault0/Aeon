@@ -193,124 +193,280 @@ float2 planetRotate(float2 p, float angle) {
     return float2(c * p.x - s * p.y, s * p.x + c * p.y);
 }
 
+// Fractal noise with a per-octave footprint fade: an octave whose cells approach one
+// pixel is replaced by its mean instead of aliasing, and is not evaluated at all.
+float skyFbm(float3 p, float footprint, int octaves) {
+    float total = 0.0, amplitude = 0.5, norm = 0.0, frequency = 1.0;
+    for (int i = 0; i < octaves; i++) {
+        float fade = 1.0 - smoothstep(0.22, 0.55, frequency * footprint);
+        float value = fade > 0.001 ? skyNoise(p * frequency + float(i) * 19.19) : 0.5;
+        total += amplitude * mix(0.5, value, fade);
+        norm += amplitude;
+        frequency *= 2.03;
+        amplitude *= 0.5;
+    }
+    return total / norm;
+}
+
+float3 skyWarp(float3 q, float footprint) {
+    return float3(skyFbm(q + 3.1, footprint, 2), skyFbm(q + 11.7, footprint, 2), skyFbm(q - 6.2, footprint, 2)) - 0.5;
+}
+
+// Optical depth of the ring system by radius: a faint inner ring, a dense bright ring,
+// a wide division, an outer ring with one narrow gap, and fine grooves when resolved.
+float skyRingDensity(float rho, float lod) {
+    float inner = smoothstep(1.12, 1.135, rho) * (1.0 - smoothstep(1.24, 1.25, rho)) * 0.22;
+    float bright = smoothstep(1.24, 1.255, rho) * (1.0 - smoothstep(1.43, 1.44, rho))
+        * (0.80 + 0.20 * skyNoise(float3(rho * 70.0, 1.5, 2.5)));
+    float outer = smoothstep(1.465, 1.475, rho) * (1.0 - smoothstep(1.58, 1.59, rho)) * 0.62;
+    float gap = (rho - 1.548) * 260.0;
+    outer *= 1.0 - 0.8 * exp(-gap * gap);
+    float grooves = mix(1.0, 0.78 + 0.22 * skyNoise(float3(rho * 190.0, 4.5, 8.5)), lod);
+    return clamp((inner + bright + outer) * grooves, 0.0, 1.0);
+}
+
+// Six kinds of world, each modelled on a real one: a living ocean planet, a banded gas
+// giant, a fractured ice shell, a molten world, a ringed giant and an ice giant with
+// polar aurorae. One sun lights them all from the upper left, so each shows a phase.
 fragment float4 skyPlanetFragment(SkyVertexOut in [[stage_in]]) {
     float2 p = (in.uv * 2.0 - 1.0) * in.surface.w;
-    float r = length(p), edge = max(fwidth(r), 0.002);
+    float r = length(p);
+    float fw = max(fwidth(p.x), 0.0005);
+    float edge = max(fwidth(r), 0.002);
     float body = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, r);
-    float3 n = float3(p.x, -p.y, sqrt(max(0.0, 1.0 - dot(p, p))));
-    float3 light = normalize(float3(-0.65, 0.45, 0.65));
-    float lambert = dot(n, light);
-    float daylight = smoothstep(-0.09, 0.19, lambert);
+    float nz = sqrt(max(0.0, 1.0 - dot(p, p)));
+    float3 n = float3(p.x, -p.y, nz);
+    float3 light = normalize(float3(-0.60, 0.44, 0.50));
+    float ndl = dot(n, light);
     float3 local = float3(planetRotate(n.xy, in.orientation.x), n.z);
     local.xz = planetRotate(local.xz, in.orientation.z);
-    float3 sample = local * 3.2 + in.turbulence;
-    // Domain-warped strata: broad sculpted folds, secondary eddies, then fine ridges.
-    // Work is bounded and detail fades before it aliases at discovery distance.
-    float large = skyNoise(sample);
-    float3 warp = float3(large, skyNoise(sample + 19.7), skyNoise(sample - 8.3));
-    float3 folded = sample + (warp - 0.5) * 2.8;
-    float medium = skyNoise(folded * 2.7);
-    float lod = 1.0 - smoothstep(0.012, 0.065, fwidth(p.x));
-    float fine = lod > 0.01 ? skyNoise(folded * 11.0 + medium) : 0.5;
-    float strataPhase = folded.y * 9.0 + medium * 10.0 + fine * 0.65 * lod;
-    float strata = 0.5 + 0.5 * sin(strataPhase);
-    float ridge = pow(strata, 9.0);
+    float lat = local.y;
+    float lod = 1.0 - smoothstep(0.012, 0.065, fw);
+    float seed = in.turbulence;
     float3 dark = planetLinear(in.color0.rgb);
     float3 middle = planetLinear(in.color1.rgb);
     float3 pale = planetLinear(in.color2.rgb);
+
     float3 albedo = dark;
-    float emission = 0, specularMask = 0;
-    float cloud = 0;
-    if (in.family == 0) { // Ocean, opalescent cloud shelves and controlled water glints.
-        // Nacre: deep turquoise basins between opalescent, raised shell-like folds.
-        float basin = smoothstep(0.28, 0.72, medium + large * 0.22);
-        float pearl = smoothstep(0.42, 0.87, strata) * (0.3 + 0.7 * basin);
-        float iridescence = 0.5 + 0.5 * sin(strataPhase * 0.38 + local.x * 4.0);
-        float3 shell = mix(pale, planetLinear(float3(0.78, 0.52, 0.68)), iridescence * 0.42);
-        albedo = mix(dark * 0.5, middle * 1.25, smoothstep(0.2, 0.8, medium));
-        albedo = mix(albedo, shell, pearl * 0.92);
-        albedo *= 0.64 + 0.50 * strata; // crevice occlusion, without global exposure changes
-        albedo += middle * ridge * 0.45;
-        cloud = smoothstep(0.68, 0.87, skyNoise(sample * 1.4 + float3(in.orientation.z * 0.2, 1, 0))) * 0.22;
-        albedo = mix(albedo, pale, cloud);
-        specularMask = 0.18 + 0.7 * (1.0 - pearl);
-        emission = ridge * (1.0 - daylight) * 0.12;
-    } else if (in.family == 1) { // Copper giant: sheared bands and a single oval storm.
-        float latitude = local.y + (large - 0.5) * 0.24 + (medium - 0.5) * 0.055;
-        float band = 0.5 + 0.5 * sin(latitude * 31.0 + medium * 2.4);
-        float2 stormPoint = (local.xy - float2(0.30, -0.24)) * float2(3.8, 8.0);
-        float stormRadius = length(stormPoint);
-        float storm = (1.0 - smoothstep(0.55, 1.3, stormRadius)) * smoothstep(0.05, 0.28, local.z);
-        float swirl = 0.5 + 0.5 * sin(stormRadius * 16.0 + atan2(stormPoint.y, stormPoint.x) * 2.0);
-        albedo = mix(dark, middle, 0.12 + band * 0.88) * (0.78 + strata * 0.32);
-        albedo = mix(albedo, pale, smoothstep(0.70, 0.96, band) * 0.6);
-        albedo = mix(albedo, mix(dark, pale, swirl * 0.45), storm * 0.86);
-    } else if (in.family == 2) { // Fractured ice plates, glassy ridges and sparse blue seams.
-        float ridge = abs(sin((folded.x + folded.y * 0.7) * 8.0 + medium * 3.0));
-        float fractures = (1.0 - smoothstep(0.025, 0.09, ridge)) * (0.4 + 0.6 * medium);
-        albedo = mix(middle, pale, smoothstep(0.28, 0.7, large));
-        albedo = mix(albedo, dark, fractures * 0.9);
-        albedo *= 0.76 + 0.30 * smoothstep(0.12, 0.5, ridge);
-        specularMask = smoothstep(0.5, 0.8, medium) * 0.35;
-    } else if (in.family == 3) { // Rough charcoal plates and sparse connected hot fissures.
-        float seam = abs(large - 0.52 + (medium - 0.5) * 0.16);
-        float fissure = (1.0 - smoothstep(0.005, 0.025, seam)) * smoothstep(0.42, 0.65, medium);
-        albedo = mix(dark, middle, medium * 0.7) * (0.75 + fine * 0.45 * lod);
-        emission = fissure * in.surface.z;
-    } else if (in.family == 4) { // Subdued satin body lets the inclined ring silhouette lead.
-        float latitude = sin(local.y * 15.0 + large * 2.5) * 0.5 + 0.5;
-        albedo = mix(dark, middle, 0.3 + latitude * 0.5);
-        specularMask = 0.1;
-    } else { // Structured twilight continents, luminous polar curtains only.
-        albedo = mix(dark, middle, smoothstep(0.42, 0.68, large + medium * 0.12));
-        cloud = smoothstep(0.62, 0.82, medium) * in.surface.x;
-        albedo = mix(albedo, middle * 1.3, cloud);
-        albedo *= 0.7 + 0.5 * strata;
-        float polar = exp(-pow((abs(local.y) - 0.72) * 15.0, 2.0));
-        float curtain = pow(0.5 + 0.5 * sin(atan2(local.z, local.x) * 23.0 + medium * 5.0), 3.0);
-        emission = polar * curtain * in.surface.z * (0.35 + 0.65 * (1.0 - daylight));
-    }
-    float relief = 1.0 + (fine - 0.5) * 0.18 * lod * in.surface.y;
-    // Screen derivatives give the folds real relief under the common light, not a tinted noise decal.
-    float reliefHeight = in.family == 0 ? strata * 0.09 : (in.family == 2 ? strata * 0.035 : medium * 0.025);
-    float3 reliefNormal = normalize(n + float3(-dfdx(reliefHeight) / max(fwidth(p.x), 0.002),
-                                               dfdy(reliefHeight) / max(fwidth(p.y), 0.002), 0) * lod * 0.3);
-    float reliefLight = max(0.0, dot(reliefNormal, light));
-    float3 surface = albedo * (0.11 + reliefLight * 1.12 * daylight) * relief;
-    float highlight = pow(max(0.0, dot(reliefNormal, normalize(light + float3(0, 0, 1)))),
-                          mix(100.0, 12.0, in.surface.y));
-    surface += float3(0.8, 0.9, 1.0) * highlight * specularMask * 0.42 * daylight;
-    surface += pale * emission;
-    float limb = pow(1.0 - max(0.0, n.z), 3.5);
+    float3 emission = float3(0.0);
+    float specularMask = 0.0, specularPower = 40.0;
+    float height = 0.0, wrap = 0.06, limbKeep = 1.0;
     float3 air = planetLinear(in.atmosphere.rgb);
-    surface += air * limb * in.atmosphere.w * (0.65 + 1.3 * daylight);
-    float atmosphere = exp(-max(0.0, r - 1.0) * 52.0) * (1.0 - body) * in.atmosphere.w;
-    atmosphere *= (1.0 - smoothstep(1.05, 1.08, r)) * (0.35 + 0.65 * daylight);
-    float alpha = max(body, atmosphere);
-    float3 premultiplied = surface * body + air * atmosphere;
+    float airStrength = in.atmosphere.w;
+
+    // Surface work is skipped for the transparent corners of the quad. The margin keeps
+    // every pixel that is still inside the disc surrounded by evaluated neighbours, so
+    // the screen-space derivatives below stay defined where they are visible.
+    if (r < 1.0 + edge * 4.0) {
+        if (in.family == 0) { // Ocean world: seas, continents, ice caps and weather.
+            float k = 1.55;
+            float3 q = local * k + seed;
+            float3 w = skyWarp(q, fw * k);
+            float h = skyFbm(q + w * 0.9, fw * k, 5);
+            float sea = 0.535;
+            float land = smoothstep(sea, sea + 0.010 + fw * 1.5, h);
+            float elevation = clamp((h - sea) / 0.22, 0.0, 1.0);
+            float depth = clamp((sea - h) / 0.16, 0.0, 1.0);
+            float moisture = skyFbm(q * 2.3 + 41.0, fw * k * 2.3, 3);
+            float polar = abs(lat);
+            float3 forest = planetLinear(float3(0.07, 0.19, 0.07));
+            float3 grass = planetLinear(float3(0.27, 0.34, 0.13));
+            float3 desert = planetLinear(float3(0.66, 0.53, 0.32));
+            float3 rock = planetLinear(float3(0.37, 0.32, 0.28));
+            float3 ice = mix(pale, float3(1.0), 0.35);
+            float3 growth = mix(desert, mix(grass, forest, smoothstep(0.50, 0.64, moisture)),
+                                smoothstep(0.40, 0.52, moisture + (0.5 - polar) * 0.10));
+            float3 ground = mix(growth, rock, smoothstep(0.50, 0.90, elevation));
+            ground = mix(ground, ice, smoothstep(0.66, 0.80, polar + elevation * 0.22 + (moisture - 0.5) * 0.18));
+            float3 water = mix(mix(middle, dark, 0.35), dark * 0.50, smoothstep(0.0, 0.45, depth));
+            float seaIce = smoothstep(0.80, 0.87, polar + (moisture - 0.5) * 0.14);
+            water = mix(water, ice, seaIce);
+            albedo = mix(water, ground, land);
+            // Weather is stretched along latitude and swirled by its own warp field.
+            float3 cq = float3(local.x * 3.0, local.y * 4.2, local.z * 3.0) + seed + 57.0;
+            float3 cw = float3(skyFbm(cq * 0.5 + 5.2, fw * 2.1, 2), skyFbm(cq * 0.5 + 17.9, fw * 2.1, 2),
+                               skyFbm(cq * 0.5 - 9.4, fw * 2.1, 2)) - 0.5;
+            float c = skyFbm(cq + cw * 2.2, fw * 4.2, 5) + 0.04 * cos(lat * 9.0);
+            float cloud = clamp(smoothstep(0.50, 0.80, c) * (0.45 + in.surface.x), 0.0, 1.0);
+            albedo = mix(albedo * (1.0 - 0.35 * cloud), float3(0.92, 0.94, 0.96), cloud * 0.94);
+            specularMask = (1.0 - land) * (1.0 - seaIce) * (1.0 - cloud) * 0.95; // sun glint on open water only
+            specularPower = 55.0;
+            height = land * elevation * 0.045 + cloud * 0.035;
+            wrap = 0.10;
+        } else if (in.family == 1) { // Gas giant: belts, zones, festoons and one long-lived oval.
+            float t1 = skyFbm(float3(local.x * 1.6, local.y * 5.0, local.z * 1.6) + seed, fw * 5.0, 4);
+            float y = lat + (t1 - 0.5) * 0.085;
+            float b1 = skyNoise(float3(y * 7.0 + seed, 3.7, 9.1));
+            float b2 = skyNoise(float3(y * 17.0 + seed, 1.3, 4.2));
+            float band = smoothstep(0.34, 0.66, b1 * 0.62 + b2 * 0.38);
+            float streak = skyFbm(float3(local.x * 2.2, y * 26.0, local.z * 2.2) + seed + 5.0, fw * 26.0, 4);
+            float bandEdge = 1.0 - abs(2.0 * band - 1.0);
+            float swirl = skyFbm(float3(local.x * 7.0, y * 16.0, local.z * 7.0) + seed + t1 * 3.0, fw * 16.0, 4);
+            float tone = clamp(band + (streak - 0.5) * 0.55 + (swirl - 0.5) * 0.65 * bandEdge, 0.0, 1.0);
+            albedo = mix(dark * 0.85, middle, smoothstep(0.0, 0.6, tone));
+            albedo = mix(albedo, pale, smoothstep(0.55, 1.0, tone) * 0.85);
+            albedo = mix(albedo, mix(dark, float3(0.2, 0.2, 0.22), 0.5), smoothstep(0.62, 0.96, abs(lat)) * 0.55);
+            float2 stormPoint = float2((local.x - 0.30) * 3.6, (local.y + 0.24) * 7.6);
+            float stormRadius = length(stormPoint);
+            float facing = smoothstep(0.05, 0.28, local.z);
+            float storm = (1.0 - smoothstep(0.62, 1.10, stormRadius)) * facing;
+            float spiral = 0.5 + 0.5 * sin(stormRadius * 11.0 - atan2(stormPoint.y, stormPoint.x) * 2.0 + swirl * 3.0);
+            float3 stormColor = mix(planetLinear(float3(0.60, 0.19, 0.09)), pale, spiral * 0.38);
+            albedo = mix(albedo, stormColor, storm * 0.92);
+            float collar = (stormRadius - 1.22) * 5.5;
+            albedo = mix(albedo, pale, exp(-collar * collar) * facing * 0.45);
+            wrap = 0.20;
+            limbKeep = 0.55;
+            air = planetLinear(float3(0.95, 0.72, 0.46));
+            airStrength = 0.10;
+            height = tone * 0.012;
+        } else if (in.family == 2) { // Ice shell: bright plains, mottled terrain and long great-circle fractures.
+            float k = 2.0;
+            float3 q = local * k + seed;
+            float3 w = skyWarp(q, fw * k);
+            float base = skyFbm(q + w, fw * k, 5);
+            float wobble = skyNoise(q * 1.7 + 29.0);
+            float cracks = 0.0;
+            for (int i = 0; i < 7; i++) {
+                float index = float(i);
+                float hx = fract(sin(index * 12.9898 + seed * 0.37) * 43758.5453);
+                float hy = fract(sin(index * 78.233 + seed * 0.11) * 43758.5453);
+                float hz = fract(sin(index * 37.719 + seed * 0.53) * 43758.5453);
+                float3 axis = normalize(float3(hx, hy, hz) * 2.0 - 1.0 + 0.0001);
+                float d = abs(dot(local, axis) + (wobble - 0.5) * (0.05 + 0.10 * hx));
+                float width = max(0.007 + 0.010 * hy, fw * 0.9);
+                cracks = max(cracks, (1.0 - smoothstep(width * 0.35, width, d)) * (0.45 + 0.55 * hz));
+            }
+            albedo = mix(middle, mix(pale, float3(1.0), 0.4), smoothstep(0.36, 0.66, base));
+            float chaos = smoothstep(0.56, 0.72, skyFbm(q * 1.1 + 70.0, fw * k * 1.1, 4));
+            albedo = mix(albedo, mix(middle, dark, 0.45), chaos * 0.55);
+            albedo = mix(albedo, mix(dark, planetLinear(float3(0.36, 0.25, 0.22)), 0.25) * 0.8, cracks * 0.85);
+            specularMask = (0.25 + 0.5 * smoothstep(0.4, 0.7, base)) * (1.0 - cracks);
+            specularPower = 26.0;
+            height = base * 0.035 - cracks * 0.02;
+            air = planetLinear(float3(0.62, 0.86, 0.98));
+            airStrength = 0.12;
+            wrap = 0.05;
+        } else if (in.family == 3) { // Molten world: basalt plates over a glowing fracture network.
+            float k = 2.1;
+            float3 q = local * k + seed;
+            float3 w = skyWarp(q, fw * k);
+            float seam = abs(2.0 * skyFbm(q + w * 0.8, fw * k, 4) - 1.0);
+            float crack = 1.0 - smoothstep(0.0, max(0.045, fwidth(seam) * 1.1), seam);
+            float halo = exp(-seam * 13.0);
+            float active = smoothstep(0.40, 0.60, skyFbm(q * 0.7 + 23.0, fw * k * 0.7, 3));
+            float grain = skyFbm(q * 3.1 + 5.0, fw * k * 3.1, 4);
+            float3 crust = mix(dark * 0.55, middle, grain) * (0.55 + 0.6 * smoothstep(0.0, 0.5, seam));
+            float lakes = smoothstep(0.655, 0.70, skyFbm(q * 1.3 + 90.0, fw * k * 1.3, 4)) * active;
+            float glow = clamp((crack + halo * 0.40) * (0.25 + 0.75 * active) + lakes * (0.7 + 0.5 * grain), 0.0, 1.5);
+            // Cooling lava runs deep red, through the palette's orange, to a pale yellow core.
+            float3 hot = mix(planetLinear(float3(0.85, 0.10, 0.02)), pale, smoothstep(0.10, 0.55, glow));
+            hot = mix(hot, planetLinear(float3(1.0, 0.86, 0.50)), smoothstep(0.65, 1.2, glow));
+            albedo = crust * (1.0 - 0.8 * lakes);
+            emission = hot * (glow * in.surface.z * 1.7);
+            air = planetLinear(float3(0.95, 0.30, 0.08));
+            airStrength = 0.16;
+            height = seam * 0.04 + grain * 0.02;
+            wrap = 0.04;
+        } else if (in.family == 4) { // Ringed giant: quiet pastel belts; the rings are composed below.
+            float t1 = skyFbm(float3(local.x * 1.4, local.y * 4.0, local.z * 1.4) + seed, fw * 4.0, 3);
+            float y = lat + (t1 - 0.5) * 0.045;
+            float b = 0.5 + 0.5 * sin(y * 19.0 + skyNoise(float3(y * 6.0 + seed, 2.0, 5.0)) * 4.0);
+            float b2 = skyNoise(float3(y * 30.0 + seed, 7.0, 1.0));
+            float streak = skyFbm(float3(local.x * 2.0, y * 30.0, local.z * 2.0) + seed + 5.0, fw * 30.0, 3);
+            float tone = clamp(b * 0.55 + b2 * 0.30 + (streak - 0.5) * 0.35, 0.0, 1.0);
+            albedo = mix(mix(middle, pale, 0.35), pale, tone);
+            albedo = mix(albedo, middle * 0.8, (1.0 - smoothstep(0.0, 0.3, tone)) * 0.5);
+            albedo = mix(albedo, dark, smoothstep(0.60, 0.97, abs(lat)) * 0.65);
+            wrap = 0.20;
+            limbKeep = 0.55;
+            air = planetLinear(float3(0.95, 0.84, 0.62));
+            airStrength = 0.08;
+        } else { // Ice giant: deep banded atmosphere, bright streaks and an auroral oval at each pole.
+            float t1 = skyFbm(float3(local.x * 1.5, local.y * 4.5, local.z * 1.5) + seed, fw * 4.5, 4);
+            float y = lat + (t1 - 0.5) * 0.07;
+            float tone = 0.5 + 0.5 * sin(y * 8.5 + t1 * 2.5);
+            albedo = mix(dark, middle, 0.18 + 0.62 * tone);
+            albedo = mix(albedo, planetLinear(float3(0.42, 0.55, 0.92)), smoothstep(0.55, 1.0, tone) * 0.30);
+            float streak = skyFbm(float3(local.x * 3.0, y * 30.0, local.z * 3.0) + seed + 9.0, fw * 30.0, 4);
+            float wisps = smoothstep(0.62, 0.78, streak) * smoothstep(0.35, 0.75, skyNoise(float3(y * 4.0 + seed, 8.0, 2.0)));
+            albedo = mix(albedo, planetLinear(float3(0.86, 0.88, 1.0)), wisps * (0.25 + in.surface.x));
+            float2 spotPoint = float2((local.x + 0.22) * 4.2, (local.y - 0.30) * 7.5);
+            float spot = (1.0 - smoothstep(0.6, 1.1, length(spotPoint))) * smoothstep(0.05, 0.28, local.z);
+            albedo = mix(albedo, dark * 0.45, spot * 0.75);
+            float polar = abs(lat);
+            float wobble = skyNoise(float3(local.x * 3.0 + seed, 2.0, local.z * 3.0));
+            float ovalDistance = (polar - 0.80 - (wobble - 0.5) * 0.07) * 20.0;
+            float oval = exp(-ovalDistance * ovalDistance);
+            float innerDistance = (polar - 0.90) * 26.0;
+            float inner = exp(-innerDistance * innerDistance) * 0.45;
+            float rays = 0.5 + 0.5 * sin(atan2(local.z, local.x) * 17.0 + wobble * 7.0 + polar * 30.0);
+            float curtain = 0.35 + 0.65 * rays * rays;
+            float sunlit = smoothstep(-0.1, 0.35, ndl);
+            // Aurorae are faint in daylight and carry the night side.
+            float aurora = (oval * curtain + inner) * in.surface.z * (0.35 + 1.3 * (1.0 - sunlit));
+            float3 auroraColor = mix(pale, planetLinear(float3(0.55, 0.30, 0.95)),
+                                     inner / max(oval * curtain + inner, 0.0001) * 0.8);
+            emission = auroraColor * (aurora * 1.5);
+            wrap = 0.22;
+            limbKeep = 0.5;
+            air = planetLinear(float3(0.30, 0.62, 0.98));
+            airStrength = 0.30;
+        }
+    }
+
+    // Shared lighting, in linear light. Relief comes from the height field's screen
+    // derivatives, so it follows the same sun as the terminator.
+    float3 bump = normalize(n + float3(-dfdx(height) / fw, dfdy(height) / fw, 0.0) * lod * 0.55);
+    float terminator = smoothstep(-wrap - 0.04, wrap + 0.16, ndl);
+    float sun = clamp((dot(bump, light) + wrap) / (1.0 + wrap), 0.0, 1.0) * terminator;
+    // Deep atmospheres darken toward the limb; solid surfaces do not.
+    float limbShade = mix(1.0, pow(max(nz, 0.0), 0.6), 1.0 - limbKeep);
+    float3 surface = albedo * ((0.018 + sun * 1.30) * limbShade);
+    // Low sun reddens the band along the terminator on worlds with air.
+    float grazing = (ndl - 0.06) * 7.0;
+    float sunset = exp(-grazing * grazing) * clamp(airStrength * 3.0, 0.0, 1.0);
+    surface *= mix(float3(1.0), float3(1.0, 0.70, 0.46), sunset * 0.55);
+    float3 halfVector = normalize(light + float3(0.0, 0.0, 1.0));
+    float glint = pow(max(0.0, dot(bump, halfVector)), specularPower) * specularMask * terminator;
+    surface += float3(1.0, 0.96, 0.88) * glint * 0.85;
+    surface += emission;
+    // Air: in-scattered light gathers along the lit limb and reaches a little past the terminator.
+    float rim = pow(1.0 - max(0.0, nz), 3.2);
+    surface += air * rim * airStrength * (0.10 + 2.3 * smoothstep(-0.30, 0.45, ndl));
+    float outsideLight = (p.x * light.x - p.y * light.y) / max(r, 0.0001);
+    float haze = exp(-max(0.0, r - 1.0) * 46.0) * (1.0 - body) * clamp(airStrength * 2.6, 0.0, 1.0);
+    haze *= (1.0 - smoothstep(1.05, 1.08, r)) * (0.08 + 0.92 * smoothstep(-0.35, 0.5, outsideLight));
+    float alpha = max(body, haze);
+
     if (in.family == 4) {
-        float2 q = planetRotate(p, in.orientation.x - 0.30);
+        float angle = in.orientation.x - 0.30;
+        float2 q = planetRotate(p, angle);
         float inclination = in.orientation.w;
+        float lift = sqrt(1.0 - inclination * inclination) / inclination;
         float ringRadius = length(float2(q.x, q.y / inclination));
-        float aa = max(fwidth(ringRadius), 0.004);
-        float ring = smoothstep(1.12, 1.12 + aa, ringRadius) * (1.0 - smoothstep(1.59 - aa, 1.59, ringRadius));
-        float ringZ = -q.y * sqrt(1.0 - inclination * inclination) / inclination;
-        bool front = ringZ > n.z || r >= 1.0;
+        float density = skyRingDensity(ringRadius, lod);
+        float ringZ = -q.y * lift;
+        bool front = ringZ > nz || r >= 1.0;
+        // The globe's shadow across the rings.
         float3 ringPoint = float3(p.x, -p.y, ringZ);
         float alongLight = dot(-ringPoint, light);
         float closest = length(ringPoint + light * max(0.0, alongLight));
-        float shadow = alongLight > 0 ? smoothstep(0.88, 1.06, closest) : 1.0;
-        float grooves = 0.78 + 0.15 * sin(ringRadius * 110.0) * lod;
-        float gap = 1.0 - 0.7 * exp(-pow((ringRadius - 1.38) * 95.0, 2.0));
-        float opacity = ring * grooves * gap * 0.80;
-        float3 ringColor = mix(pale, middle, 0.3) * (0.18 + shadow * 0.82);
-        if (front) {
-            premultiplied = ringColor * opacity + premultiplied * (1.0 - opacity);
-            alpha = opacity + alpha * (1.0 - opacity);
-        }
+        float lit = alongLight > 0.0 ? smoothstep(0.90, 1.04, closest) : 1.0;
+        float3 ringColor = mix(pale, middle, smoothstep(1.2, 1.6, ringRadius) * 0.55 + 0.15) * (0.06 + lit * 1.05);
+        // The rings' shadow across the globe: follow the sun ray from the surface to the ring plane.
+        float3 planeNormal = float3(lift * sin(angle), -lift * cos(angle), 1.0);
+        float reach = -dot(n, planeNormal) / dot(light, planeNormal);
+        float shade = reach > 0.0 ? skyRingDensity(length(n + light * reach), lod) : 0.0;
+        surface *= 1.0 - 0.82 * shade;
+        float3 premultiplied = (body > 0.0 ? surface * body : float3(0.0)) + air * haze * 1.2;
+        float opacity = front ? density * 0.92 : 0.0;
+        premultiplied = ringColor * opacity + premultiplied * (1.0 - opacity);
+        alpha = opacity + alpha * (1.0 - opacity);
+        return float4(planetDisplay(premultiplied / max(alpha, 0.0001)), alpha * in.color0.a);
     }
-    float3 color = premultiplied / max(alpha, 0.0001);
-    return float4(planetDisplay(color), alpha * in.color0.a);
+    float3 premultiplied = (body > 0.0 ? surface * body : float3(0.0)) + air * haze * 1.2;
+    return float4(planetDisplay(premultiplied / max(alpha, 0.0001)), alpha * in.color0.a);
 }
 
 fragment float4 skyPlanetTextureFragment(

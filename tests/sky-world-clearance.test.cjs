@@ -77,3 +77,28 @@ test('accepted placements clear whole world bounds across sizes and positions', 
   }
   assert.ok(accepted > 100, 'the guard must still allow usable empty sky');
 });
+
+test('each of the six world families is drawn as a lit planet, not a tinted pattern', () => {
+  const {readFileSync} = require('node:fs');
+  const {join} = require('node:path');
+  const shader = readFileSync(join(__dirname, '..', 'ios/App/App/Sky/Metal/SkyShaders.metal'), 'utf8');
+  const planet = shader.split('fragment float4 skyPlanetFragment')[1].split('fragment float4 skyPlanetTextureFragment')[0];
+  // One branch per PlanetMaterialDescriptor.Family, in raw-value order.
+  for (const family of [0, 1, 2, 3, 4]) assert.match(planet, new RegExp(`in\\.family == ${family}\\)`), `family ${family}`);
+  assert.match(planet, /\} else \{ \/\/ Ice giant/);
+  // Detail fades by pixel footprint instead of aliasing at overview size.
+  assert.match(shader, /float skyFbm\(float3 p, float footprint, int octaves\)/);
+  assert.match(shader, /fade > 0\.001 \? skyNoise/);
+  // One sun, a terminator, and shadows cast both ways between globe and rings.
+  assert.equal((planet.match(/normalize\(float3\(-0\.60, 0\.44, 0\.50\)\)/g) || []).length, 1);
+  assert.match(planet, /float terminator = smoothstep\(/);
+  assert.match(planet, /surface \*= 1\.0 - 0\.82 \* shade;/);
+  assert.match(planet, /float lit = alongLight > 0\.0 \?/);
+  // Metal leaves smoothstep undefined when the first edge is not below the second.
+  for (const [, low, high] of planet.matchAll(/smoothstep\((-?[0-9.]+), (-?[0-9.]+),/g)) {
+    assert.ok(Number(low) < Number(high), `smoothstep(${low}, ${high})`);
+  }
+  // The model, palette and catalogue are untouched: same inputs, new rendering.
+  assert.match(planet, /planetLinear\(in\.color0\.rgb\)/);
+  assert.match(planet, /in\.orientation\.z/);
+});

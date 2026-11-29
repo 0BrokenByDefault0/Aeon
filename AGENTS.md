@@ -61,3 +61,10 @@ One icon system: `AeonGlyphKind`. Do not reintroduce `Image(systemName:)` in app
 Artwork is square everywhere, including the mini player. Utility surfaces are opaque, including the player bar. Sky keeps `SkyHUD`, `SkyAccessibilityOverlay` and the ceremony banner mounted whenever it is the foreground destination, and pauses its Metal draw loop when it is not; `showHUD` and `highContrast` must stay wired to their Settings toggles.
 
 Audio: EQ boosts are answered by `AudioEngineGraph.headroomDB` makeup attenuation, and the transport ramps the program mixer to silence before stopping players. Keep those separate from master volume (main mixer) and ReplayGain (per-player volume). ReplayGain has a Settings control; the tag reader covers ID3, FLAC and MP4. `AudioSessionController.preferSampleRate` exists but is not wired — it needs a running-engine reconfiguration path and physical-device evidence first.
+
+## Planet update — 2026-11-29
+
+The owner asked for planets that look like real ones. `skyPlanetFragment` now draws each `PlanetMaterialDescriptor.Family` after a real kind of world: ocean planet with continents, ice caps and weather; banded gas giant with one oval storm; ice shell with great-circle fractures; molten world; ringed giant whose rings and globe shadow each other; ice giant with polar aurorae. All share one sun from the upper left, a terminator, limb air and linear-light shading. Do not return to flat tinted noise or remove the day/night phase.
+
+The shader is the only thing that changed: the descriptor, palette, seeds, catalogue and hit-testing are untouched. Detail must fade by pixel footprint (`skyFbm`), because planets are drawn from about 18 points to a quarter of the screen. Keep surface work inside the disc guard and keep every `smoothstep` with its first edge below its second.
+
