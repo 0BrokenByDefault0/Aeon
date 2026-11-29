@@ -49,6 +49,7 @@ struct AeonChrome<PlayerBar: View>: View {
     let playerLoaded: Bool
     let playerBar: PlayerBar
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     init(destination: Binding<AeonDestination>, portraitSidebarVisible: Binding<Bool>, playerLoaded: Bool,
@@ -126,13 +127,18 @@ struct AeonChrome<PlayerBar: View>: View {
     }
 
     private var sidebar: some View {
-        AeonGlass {
+        // A large iPhone held sideways shows this sidebar in 440 points of height. The
+        // wordmark's generous iPad margins do not fit there beside four tabs and a player.
+        let short = verticalSizeClass == .compact
+        return AeonGlass {
             VStack(alignment: .leading, spacing: 0) {
                 // Kept as a guard for the largest text sizes. The overflow it was added for
                 // came from the mini player below, which now has a two-row sidebar layout.
                 AeonDisplayText("AEON", size: 28, maximumLines: 1).tracking(2).foregroundStyle(AeonOrbit.title)
                     .minimumScaleFactor(0.6)
-                    .padding(.horizontal, AeonTheme.Space.edge).padding(.top, 72).padding(.bottom, AeonTheme.Space.section)
+                    .padding(.horizontal, AeonTheme.Space.edge)
+                    .padding(.top, short ? AeonTheme.Space.large : 72)
+                    .padding(.bottom, short ? AeonTheme.Space.regular : AeonTheme.Space.section)
                 ForEach(AeonDestination.allCases) { navigationButton($0, compact: false) }
                 Spacer(minLength: 0)
                 if playerLoaded {

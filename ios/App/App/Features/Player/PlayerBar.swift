@@ -45,6 +45,7 @@ struct PlayerBar: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.aeonPlayerBarNarrow) private var narrow
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
         if visibility.isActive(layerID), let presentation = PlayerPresentation.resolve(
@@ -52,7 +53,22 @@ struct PlayerBar: View {
             catalog: catalog,
             artworkStore: artworkStore
         ), let snapshot = playback.snapshot {
-            if narrow {
+            if narrow, verticalSizeClass == .compact {
+                // A large iPhone held sideways: the sidebar is both narrow and short. One row
+                // with the cover, the title and play/pause fits; skipping lives in the full
+                // player, one tap away. Text stops growing here so the row cannot push the
+                // tabs off the top of a 440-point screen.
+                HStack(spacing: AeonTheme.Space.small) {
+                    openButton(presentation)
+                    toggleButton(snapshot)
+                }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .padding(.horizontal, AeonTheme.Space.medium)
+                .padding(.vertical, AeonTheme.Space.small)
+                .overlay(alignment: .bottomLeading) { progressRule(presentation, snapshot, inset: AeonTheme.Space.medium, lift: 0) }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("aeon.player.bar")
+            } else if narrow {
                 // The iPad sidebar is narrower than three transport buttons beside a title.
                 // Laid out in one row there, the bar ran off the leading screen edge and
                 // dragged the wordmark and tabs with it. Two rows fit; the sidebar is

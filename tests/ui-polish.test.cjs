@@ -219,7 +219,15 @@ test('the iPad sidebar carries a mini player that fits inside it', () => {
   const sidebar = chrome.split('private var sidebar: some View')[1].split('private func navigationButton')[0];
   assert.match(sidebar, /playerBar\.frame\(minHeight: AeonTheme\.Space\.playerBar\)\s*\.environment\(\\\.aeonPlayerBarNarrow, true\)/);
   assert.equal((chrome.match(/aeonPlayerBarNarrow/g) || []).length, 1);
-  const narrow = bar.split('if narrow {')[1].split('} else {')[0];
+  // A large iPhone held sideways gets the same sidebar in 440 points of height: there the
+  // bar is one row with play/pause only, and the wordmark gives up its iPad margins.
+  const slim = bar.split('if narrow, verticalSizeClass == .compact {')[1].split('} else if narrow {')[0];
+  assert.match(slim, /openButton\(presentation\)\s*toggleButton\(snapshot\)/);
+  assert.doesNotMatch(slim, /previousButton|nextButton/);
+  assert.match(slim, /\.dynamicTypeSize\(\.\.\.DynamicTypeSize\.accessibility1\)/);
+  assert.match(sidebar, /let short = verticalSizeClass == \.compact/);
+  assert.match(sidebar, /\.padding\(\.top, short \? AeonTheme\.Space\.large : 72\)/);
+  const narrow = bar.split('} else if narrow {')[1].split('} else {')[0];
   for (const control of ['openButton(presentation)', 'previousButton', 'toggleButton(snapshot)', 'nextButton']) assert.ok(narrow.includes(control), control);
   assert.match(narrow, /VStack\(alignment: \.leading/);
   assert.doesNotMatch(narrow, /PlayerBarSurface/);
