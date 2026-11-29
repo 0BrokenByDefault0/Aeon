@@ -98,6 +98,14 @@ test('each of the six world families is drawn as a lit planet, not a tinted patt
   for (const [, low, high] of planet.matchAll(/smoothstep\((-?[0-9.]+), (-?[0-9.]+),/g)) {
     assert.ok(Number(low) < Number(high), `smoothstep(${low}, ${high})`);
   }
+  // Relief is sampled, never differentiated: a GPU computes dfdx/dfdy once per 2x2 block,
+  // which showed up on the first device captures as combed clouds and dashed fractures.
+  assert.doesNotMatch(planet, /\bdfd[xy]\(/);
+  assert.match(planet, /float3 lightLocal = /);
+  // On the ringed giant the belts are laid out around the ring plane's pole.
+  assert.match(planet, /float3 girdle = float3\(dot\(n, east\), dot\(n, pole\), dot\(n, cross\(pole, east\)\)\);/);
+  // Highlights roll off instead of clipping.
+  assert.equal((planet.match(/planetDisplay\(planetShoulder\(/g) || []).length, 2);
   // The model, palette and catalogue are untouched: same inputs, new rendering.
   assert.match(planet, /planetLinear\(in\.color0\.rgb\)/);
   assert.match(planet, /in\.orientation\.z/);

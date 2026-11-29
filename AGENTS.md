@@ -68,3 +68,5 @@ The owner asked for planets that look like real ones. `skyPlanetFragment` now dr
 
 The shader is the only thing that changed: the descriptor, palette, seeds, catalogue and hit-testing are untouched. Detail must fade by pixel footprint (`skyFbm`), because planets are drawn from about 18 points to a quarter of the screen. Keep surface work inside the disc guard and keep every `smoothstep` with its first edge below its second.
 
+Do not shade planets from `dfdx`/`dfdy` of a procedural height. A GPU evaluates those once per 2x2 pixel block; the first simulator captures showed combed cloud edges and dashed fracture lines that a smooth software preview had hidden. Sample the field a second time toward the sun instead, as the cloud deck does. On the ringed giant, belts follow the ring plane's pole so that globe and rings agree.
+
